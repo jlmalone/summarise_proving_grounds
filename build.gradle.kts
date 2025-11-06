@@ -1,9 +1,21 @@
-plugins {
-    kotlin("jvm") version "1.9.23" // Or the latest stable Kotlin version
+buildscript {
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
+    dependencies {
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21")
+    }
 }
 
+plugins {
+    kotlin("jvm") version "2.0.21" apply false
+}
+
+apply(plugin = "kotlin")
+
 kotlin {
-    jvmToolchain(17) // Or 21 if you prefer
+    jvmToolchain(21)
 }
 
 group = "com.example"
@@ -23,11 +35,11 @@ tasks.test {
     useJUnitPlatform()
     testLogging {
         events("passed", "skipped", "failed")
+        showStandardStreams = true
     }
 }
 
-// Optional: Task to make shell scripts executable if needed,
-// especially if checked out on Windows and then used on Linux/macOS.
+// Task to make shell scripts executable
 tasks.register("makeScriptsExecutable") {
     doLast {
         file("summarise.sh").setExecutable(true)

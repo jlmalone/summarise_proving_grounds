@@ -1,0 +1,125 @@
+name: Test Suite
+
+on:
+  push:
+    branches: [ main, master, develop, "claude/**" ]
+  pull_request:
+    branches: [ main, master, develop ]
+
+jobs:
+  bash-tests:
+    name: Bash Test Suite
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Make scripts executable
+      run: |
+        chmod +x summarise.sh
+        chmod +x capture_test_case.sh
+        chmod +x run_tests.sh
+
+    - name: Run bash test suite
+      run: |
+        ./run_tests.sh
+
+    - name: Test script help output
+      run: |
+        ./summarise.sh --help || true
+        ./summarise.sh 2>&1 | grep -q "Usage:"
+
+  gradle-tests:
+    name: Gradle/Kotlin Test Suite
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        java: [ '17', '21' ]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up JDK ${{ matrix.java }}
+      uses: actions/setup-java@v4
+      with:
+        java-version: ${{ matrix.java }}
+        distribution: 'temurin'
+
+    - name: Cache Gradle packages
+      uses: actions/cache@v3
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+        restore-keys: |
+          ${{ runner.os }}-gradle-
+
+    - name: Make scripts executable
+      run: |
+        chmod +x summarise.sh
+        chmod +x capture_test_case.sh
+
+    - name: Initialize Gradle wrapper
+      run: |
+        gradle wrapper
+
+    - name: Run Kotlin tests
+      run: |
+        ./gradlew test
+
+    - name: Upload test reports
+      if: always()
+      uses: actions/upload-artifact@v3
+      with:
+        name: test-reports-java-${{ matrix.java }}
+        path: build/reports/tests/test/
+
+  integration-test:
+    name: Integration Test
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Make scripts executable
+      run: chmod +x summarise.sh
+
+    - name: Test on actual repository
+      run: |
+        VERBOSE=1 ./summarise.sh . /tmp/repo_summary.txt
+        echo "Generated summary size: $(wc -c < /tmp/repo_summary.txt) bytes"
+        # Verify output contains expected files
+        grep -q "=== FILE: summarise.sh ===" /tmp/repo_summary.txt
+        grep -q "=== FILE: README.md ===" /tmp/repo_summary.txt
+
+    - name: Test with custom ignores
+      run: |
+        echo "*.sh" > /tmp/custom_ignore.txt
+        echo "*.md" >> /tmp/custom_ignore.txt
+        ./summarise.sh . /tmp/repo_summary2.txt /tmp/custom_ignore.txt
+        # Verify .sh and .md files are excluded
+        if grep -q "=== FILE: summarise.sh ===" /tmp/repo_summary2.txt; then
+          echo "ERROR: .sh file should have been excluded"
+          exit 1
+        fi
+        echo "Custom ignore test passed"
+
+  lint:
+    name: Shell Script Linting
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run ShellCheck
+      uses: ludeeus/action-shellcheck@master
+      with:
+        scandir: '.'
+        severity: warning
+        additional_files: 'summarise.sh capture_test_case.sh run_tests.sh'

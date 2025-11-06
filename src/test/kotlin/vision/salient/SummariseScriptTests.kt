@@ -139,4 +139,63 @@ class SummariseScriptTests {
         
         assertTrue(!summaryContent.contains("=== FILE: file_to_exclude.log ==="), "Output incorrectly included file_to_exclude.log")
     }
+
+    @Test
+    fun `test redaction of sensitive data`() {
+        val fixtureName = "redaction_test"
+        val fixtureDir = getFixtureDir(fixtureName)
+        val projectFilesDir = File(fixtureDir, "project_files").absolutePath
+
+        val tempOutputFile = tempTestDir.resolve("redaction_output.txt").absolutePathString()
+
+        val command = "$summariseScript \"$projectFilesDir\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        if (result.exitCode != 0) {
+            fail("Script execution failed with exit code ${result.exitCode}. STDERR:\n${result.stderr}")
+        }
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        // Verify REDACTED markers are present
+        assertTrue(summaryContent.contains("\"password\": \"REDACTED\""), "JSON password not redacted")
+        assertTrue(summaryContent.contains("\"key\": \"REDACTED\""), "JSON key not redacted")
+        assertTrue(summaryContent.contains("\"secret\": \"REDACTED\""), "JSON secret not redacted")
+        assertTrue(summaryContent.contains("DATABASE_PASSWORD=REDACTED"), "ENV password not redacted")
+        assertTrue(summaryContent.contains("password: REDACTED"), "YAML password not redacted")
+
+        // Verify actual secrets are NOT present
+        assertTrue(!summaryContent.contains("super_secret_123"), "Actual password leaked")
+        assertTrue(!summaryContent.contains("my_secure_password_456"), "Actual password leaked")
+        assertTrue(!summaryContent.contains("abc123def456ghi789"), "Actual API key leaked")
+    }
+
+    @Test
+    fun `test git repository handling`() {
+        val fixtureName = "git_repo_test"
+        val fixtureDir = getFixtureDir(fixtureName)
+        val projectFilesDir = File(fixtureDir, "project_files").absolutePath
+
+        val tempOutputFile = tempTestDir.resolve("git_repo_output.txt").absolutePathString()
+
+        val command = "VERBOSE=1 $summariseScript \"$projectFilesDir\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        if (result.exitCode != 0) {
+            fail("Script execution failed with exit code ${result.exitCode}. STDERR:\n${result.stderr}")
+        }
+
+        val summaryContent = File(tempOutputFile).readText()
+        val stderrContent = result.stderr
+
+        // Verify git ls-files was used
+        assertTrue(stderrContent.contains("using 'git ls-files'"), "Script should use git ls-files for git repos")
+
+        // Verify committed files are included
+        assertTrue(summaryContent.contains("=== FILE: README.md ==="), "README.md should be included")
+        assertTrue(summaryContent.contains("=== FILE: src/main.py ==="), "src/main.py should be included")
+
+        // Verify .log file is excluded (via .gitignore)
+        assertTrue(!summaryContent.contains("=== FILE: debug.log ==="), ".log file should be excluded by .gitignore")
+    }
 }

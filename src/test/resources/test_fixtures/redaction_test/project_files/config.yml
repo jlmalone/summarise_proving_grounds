@@ -1,0 +1,14 @@
+database:
+  host: localhost
+  port: 5432
+  password: yaml_password_123
+  username: admin
+
+api:
+  key: yaml_api_key_abc
+  secret: yaml_secret_def
+  token: yaml_token_ghi
+
+settings:
+  debug: true
+  timeout: 30

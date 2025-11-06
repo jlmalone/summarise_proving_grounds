@@ -1,0 +1,4 @@
+.gitignore
+README.md
+debug.log
+src/main.py

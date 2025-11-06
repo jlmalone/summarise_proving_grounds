@@ -1,0 +1,2 @@
+# Custom ignores for git repo test
+# The .gitignore already has *.log

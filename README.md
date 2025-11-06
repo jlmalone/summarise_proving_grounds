@@ -11,8 +11,19 @@ The finalised `summarise.sh` script is typically exported/updated to the Gist fo
 
 ## Core Components
 
-1.  **`summarise.sh`**: The Bash script kernel. It takes a directory, an output file path, and an optional custom ignore file path. It traverses the directory, concatenates text files, and applies redaction rules.
-2.  **`capture_test_case.sh`**: A utility script to create test fixtures. When `summarise.sh` behaves unexpectedly on a project, this script can capture the relevant project state (files, custom ignores) into a new test fixture directory.
+1.  **`summarise.sh`**: The main Bash script that performs the summarisation. It takes a directory, an output file path, and an optional custom ignore file path. It traverses the directory, concatenates text files, and applies redaction rules.
+
+    **Key Features:**
+    - Automatic `.gitignore` pattern handling via `git ls-files` (when available)
+    - Fallback to `find` for non-git directories
+    - Configurable ignore patterns (default + custom)
+    - Sensitive data redaction (passwords, tokens, secrets, keys)
+    - Binary file detection and exclusion
+    - Empty file skipping
+    - Special `--test-list-files` mode for testing
+
+2.  **`capture_test_case.sh`**: A utility script to create test fixtures. When `summarise.sh` behaves unexpectedly on a project, this script can capture the relevant project state (files, custom ignores) into a new test fixture directory. This makes regression testing easy.
+
 3.  **Kotlin Test Harness (Gradle Project)**:
     *   Located in `src/test/kotlin/`.
     *   Uses JUnit 5 to execute tests against `summarise.sh`.
@@ -20,6 +31,25 @@ The finalised `summarise.sh` script is typically exported/updated to the Gist fo
     *   Two main testing approaches:
         *   **File Inclusion/Exclusion Tests**: Verifies that `summarise.sh` correctly identifies which files to include or exclude based on `.gitignore` files, default ignores, and custom ignore patterns. This uses a special `--test-list-files` mode of `summarise.sh`.
         *   **Full Summarisation Tests**: Runs the complete `summarise.sh` script and checks the content of the generated summary file for correct file inclusion, content integrity, and redaction.
+
+## Redaction Patterns
+
+The script automatically redacts sensitive information using the following patterns:
+
+- **JSON-style**: `"password": "value"` → `"password": "REDACTED"`
+- **Assignment-style**: `password=value` → `password=REDACTED`
+- **Colon-style**: `password: value` → `password: REDACTED`
+
+Redacted fields include: `key`, `password`, `token`, `secret` (case-insensitive)
+
+## Default Ignore Patterns
+
+By default, the script ignores:
+- `.git/` directories
+- `*.log` files
+- `.gitignore` files themselves
+- Binary files
+- Empty files
 
 ## Project Structure
 
@@ -64,8 +94,8 @@ The finalised `summarise.sh` script is typically exported/updated to the Gist fo
     ```
     Alternatively, you can run the Gradle task:
     ```bash
-RAW_gradlew: makeScriptsExecutable
-```
+    ./gradlew makeScriptsExecutable
+    ```
 
 ### Running Tests
 
@@ -100,6 +130,52 @@ If you encounter a scenario where `summarise.sh` doesn't behave as expected on a
 4.  Add corresponding tests in `SummariseScriptTests.kt`.
 5.  Iterate until all tests pass and the script behaves as desired.
 6.  Once satisfied, the updated `summarise.sh` can be copied/pushed to its Gist or other distribution points.
+
+## Troubleshooting
+
+### Common Issues
+
+#### "ERROR: Input directory not found"
+- Ensure the directory path is correct and accessible
+- Try using an absolute path instead of a relative path
+
+#### Tests failing with Gradle
+- Ensure Java JDK 17 or later is installed: `java -version`
+- Initialize the Gradle wrapper: `gradle wrapper`
+- Try using the bash test runner instead: `./run_tests.sh`
+
+#### Script not finding git repositories
+- Verify git is installed: `git --version`
+- Check that `.git` directory exists in the target folder
+- The script will fallback to `find` if git is unavailable
+
+#### Binary files included in output
+- The script uses `grep -I` to detect binary files
+- Some binary files might be misdetected as text
+- Add them to your custom ignore file if needed
+
+#### Sensitive data not redacted
+- Current patterns match: `key`, `password`, `token`, `secret`
+- Check the exact format in your files
+- Patterns are case-insensitive
+- Supported formats:
+  - JSON: `"password": "value"`
+  - Assignment: `password=value`
+  - Colon: `password: value`
+
+### Performance Considerations
+
+- **Large repositories**: The script processes all text files, which can take time for large codebases
+- **Git repos**: Using git repositories is faster as it leverages `git ls-files`
+- **Custom ignores**: More ignore patterns slightly slow down processing
+- **Redaction**: Sed-based redaction adds minimal overhead
+
+### Getting Help
+
+- Check existing [GitHub Issues](../../issues)
+- Review the [Contributing Guide](CONTRIBUTING.md)
+- Run with `VERBOSE=1` for detailed logging
+- Test with a small directory first
 
 ## License
 
