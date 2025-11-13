@@ -3,14 +3,152 @@
 set -euo pipefail
 
 VERBOSE=${VERBOSE:-0} # Set VERBOSE to 0 if not already set, allows override
-BIN_CHECK="grep -Iq ." # Check for text files (grep -I exits 0 for text, non-0 for binary)
+# Enhanced binary detection: check for text files using multiple methods
+is_likely_text_file() {
+  local file="$1"
+  # Method 1: Use grep -I (processes text, skips binary)
+  if grep -Iq . "$file" 2>/dev/null; then
+    return 0
+  fi
+  # Method 2: Use file command if available for better detection
+  if command -v file &>/dev/null; then
+    local file_type
+    file_type=$(file -b --mime-type "$file" 2>/dev/null)
+    # Check if MIME type starts with text/
+    if [[ "$file_type" =~ ^text/ ]]; then
+      return 0
+    fi
+    # Also accept common text-based formats
+    if [[ "$file_type" =~ ^application/(json|xml|javascript|x-sh|x-shellscript) ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
 DEFAULT_EXTRA='.git/
 *.log'
 
-log(){ (( VERBOSE )) && echo "LOG: $*" >&2; }
-usage(){ echo "Usage: $0 <dir> <out> [custom_ignore_file]" >&2; exit 1; }
-usage_test_list(){ echo "Usage: $0 --test-list-files <dir> [custom_ignore_file]" >&2; exit 1; }
+# Redaction rules storage
+declare -a REDACTION_PATTERNS
+declare -a REDACTION_REPLACEMENTS
 
+log(){ (( VERBOSE )) && echo "LOG: $*" >&2; }
+usage(){
+  echo "Usage: $0 <dir> <out> [custom_ignore_file|config.yaml]" >&2
+  echo "" >&2
+  echo "Arguments:" >&2
+  echo "  <dir>                 Directory to summarise" >&2
+  echo "  <out>                 Output file path" >&2
+  echo "  [config]              Optional: custom ignore file (text) or YAML config" >&2
+  echo "" >&2
+  echo "YAML config format:" >&2
+  echo "  ignore_patterns:" >&2
+  echo "    - '*.log'" >&2
+  echo "    - 'node_modules/'" >&2
+  echo "  redaction_rules:" >&2
+  echo "    - pattern: 'sensitive_data'" >&2
+  echo "      replacement: 'REDACTED'" >&2
+  exit 1
+}
+usage_test_list(){ echo "Usage: $0 --test-list-files <dir> [custom_ignore_file|config.yaml]" >&2; exit 1; }
+
+
+# --- YAML Config Processing ---
+parse_yaml_config() {
+  local yaml_file="$1"
+  log "Parsing YAML config: $yaml_file"
+
+  # Check if Python is available
+  if ! command -v python3 &>/dev/null; then
+    echo "ERROR: YAML config requires Python 3, but it's not installed." >&2
+    return 1
+  fi
+
+  # Use Python to parse YAML and output in a format we can process
+  python3 - "$yaml_file" <<'PYTHON_EOF'
+import sys
+import os
+
+try:
+    import yaml
+except ImportError:
+    print("ERROR: PyYAML not installed. Install with: pip install pyyaml", file=sys.stderr)
+    sys.exit(1)
+
+yaml_file = sys.argv[1]
+if not os.path.exists(yaml_file):
+    print(f"ERROR: YAML file not found: {yaml_file}", file=sys.stderr)
+    sys.exit(1)
+
+with open(yaml_file, 'r') as f:
+    try:
+        config = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        print(f"ERROR: Failed to parse YAML: {e}", file=sys.stderr)
+        sys.exit(1)
+
+# Output ignore patterns
+if config and 'ignore_patterns' in config:
+    print("__IGNORE_PATTERNS_START__")
+    for pattern in config['ignore_patterns']:
+        print(pattern)
+    print("__IGNORE_PATTERNS_END__")
+
+# Output redaction rules
+if config and 'redaction_rules' in config:
+    print("__REDACTION_RULES_START__")
+    for rule in config['redaction_rules']:
+        if isinstance(rule, dict) and 'pattern' in rule and 'replacement' in rule:
+            print(f"{rule['pattern']}|||{rule['replacement']}")
+    print("__REDACTION_RULES_END__")
+PYTHON_EOF
+}
+
+load_yaml_config() {
+  local yaml_file="$1"
+  local yaml_output
+  yaml_output=$(parse_yaml_config "$yaml_file" 2>&1) || {
+    echo "ERROR: Failed to parse YAML config." >&2
+    return 1
+  }
+
+  local in_ignore_section=0
+  local in_redaction_section=0
+
+  while IFS= read -r line; do
+    if [[ "$line" == "__IGNORE_PATTERNS_START__" ]]; then
+      in_ignore_section=1
+      in_redaction_section=0
+      continue
+    elif [[ "$line" == "__IGNORE_PATTERNS_END__" ]]; then
+      in_ignore_section=0
+      continue
+    elif [[ "$line" == "__REDACTION_RULES_START__" ]]; then
+      in_redaction_section=1
+      in_ignore_section=0
+      continue
+    elif [[ "$line" == "__REDACTION_RULES_END__" ]]; then
+      in_redaction_section=0
+      continue
+    fi
+
+    if (( in_ignore_section )); then
+      [[ -n "$line" ]] && {
+        log "Adding YAML ignore pattern: [$line]"
+        EXTRA_PATTERNS+=("$line")
+      }
+    elif (( in_redaction_section )); then
+      # Split on ||| delimiter
+      if [[ "$line" == *"|||"* ]]; then
+        local pattern="${line%%|||*}"
+        local replacement="${line#*|||}"
+        log "Adding YAML redaction rule: pattern=[$pattern] replacement=[$replacement]"
+        REDACTION_PATTERNS+=("$pattern")
+        REDACTION_REPLACEMENTS+=("$replacement")
+      fi
+    fi
+  done <<< "$yaml_output"
+}
 
 # --- Pattern Processing ---
 EXTRA_PATTERNS=()
@@ -21,9 +159,11 @@ read_patterns() {
   while IFS= read -r line; do
     line="${line%%#*}" # Strip inline comments
     [[ -z "${line//[[:space:]]/}" ]] && continue # Skip if blank after comment removal
-    line="$(echo "$line" | sed 's/[[:space:]]*$//')" # Remove trailing spaces
+    # Remove trailing spaces
+    while [[ "$line" =~ [[:space:]]$ ]]; do line="${line%[[:space:]]}"; done
     line="${line%$'\r'}" # Remove trailing CR
-    line="$(echo "$line" | sed 's/^[[:space:]]*//')" # Remove leading spaces
+    # Remove leading spaces
+    while [[ "$line" =~ ^[[:space:]] ]]; do line="${line#[[:space:]]}"; done
     if [[ -n "$line" ]]; then
         log "Adding pattern: [$line]"
         EXTRA_PATTERNS+=("$line")
@@ -51,6 +191,7 @@ matches_extra_ignore() {
           return 0
         fi
       else
+        # shellcheck disable=SC2053
         if [[ "$rel_path" == $p_temp ]]; then
           log "Ignore match (anchored file/glob): '$rel_path' vs '$pattern'"
           return 0
@@ -65,11 +206,13 @@ matches_extra_ignore() {
         return 0
       fi
     elif [[ "$pattern" == *"/"* ]]; then
+      # shellcheck disable=SC2053
       if [[ "$rel_path" == $pattern ]]; then
         log "Ignore match (unanchored path-spec): '$rel_path' vs '$pattern'"
         return 0
       fi
     else
+      # shellcheck disable=SC2053
       if [[ "${rel_path##*/}" == $pattern ]]; then
         log "Ignore match (basename/glob): '$rel_path' vs '$pattern'"
         return 0
@@ -89,9 +232,9 @@ skip_file() {
     return 0
   fi
   matches_extra_ignore "$rel_path" && { log "skip extra : $rel_path"; return 0; }
-  # Check for binary files. grep -I returns 0 for text, non-zero for binary. We skip on non-zero.
-  $BIN_CHECK "$f_abs_path"         || { log "skip binary: $rel_path"; return 0; }
-  [[ -s "$f_abs_path" ]]           || { log "skip empty : $rel_path"; return 0; }
+  # Check for binary files using enhanced detection
+  is_likely_text_file "$f_abs_path" || { log "skip binary: $rel_path"; return 0; }
+  [[ -s "$f_abs_path" ]]            || { log "skip empty : $rel_path"; return 0; }
   return 1 # Do not skip
 }
 
@@ -100,17 +243,63 @@ append_file_to_output() {
   local f_abs_path="$1" rel_path="$2" output_target_file="$3"
   {
     printf '\n\n=== FILE: %s ===\n\n' "$rel_path"
-    tr -d '\000' < "$f_abs_path" \
-      | sed -E \
-          -e 's/("(key|password|token|secret)"[[:space:]]*:[[:space:]]*")[^"]+"/\1REDACTED"/gi' \
-          -e 's/((key|password|token|secret)[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1REDACTED/gi' \
-          -e 's/((key|password|token|secret)[[:space:]]*:[[:space:]]*)[^[:space:]]+/\1REDACTED/gi'
+
+    # Read file, remove null bytes
+    local content
+    content=$(tr -d '\000' < "$f_abs_path")
+
+    # Apply default redactions
+    content=$(echo "$content" | sed -E \
+          -e 's/("(key|password|token|secret|api_key|apikey)"[[:space:]]*:[[:space:]]*")[^"]+"/\1REDACTED"/gi' \
+          -e 's/((key|password|token|secret|api_key|apikey)[[:space:]]*=[[:space:]]*)[^[:space:]]+/\1REDACTED/gi' \
+          -e 's/((key|password|token|secret|api_key|apikey)[[:space:]]*:[[:space:]]*)[^[:space:]]+/\1REDACTED/gi')
+
+    # Apply custom redaction rules if any
+    if [[ ${#REDACTION_PATTERNS[@]} -gt 0 ]]; then
+      for i in "${!REDACTION_PATTERNS[@]}"; do
+        local pattern="${REDACTION_PATTERNS[$i]}"
+        local replacement="${REDACTION_REPLACEMENTS[$i]}"
+        if [[ -n "$pattern" ]]; then
+          log "Applying custom redaction: pattern=[$pattern]"
+          content=$(echo "$content" | sed -E "s/${pattern}/${replacement}/g")
+        fi
+      done
+    fi
+
+    echo "$content"
   } >> "$output_target_file"
+}
+
+# --- Config File Loading ---
+load_config_file() {
+  local config_file="$1"
+
+  [[ ! -f "$config_file" ]] && {
+    log "Config file not found: $config_file"
+    return 1
+  }
+
+  # Detect if YAML based on extension
+  if [[ "$config_file" =~ \.(yaml|yml)$ ]]; then
+    log "Detected YAML config file"
+    load_yaml_config "$config_file"
+  else
+    log "Detected plain text ignore file"
+    read_patterns "$config_file" "Config file"
+  fi
 }
 
 # --- Core Logic Functions ---
 process_repository_files() {
     local root_dir="$1" output_file_path="$2"
+
+    # Ensure redaction arrays are initialized
+    if [[ ! -v REDACTION_PATTERNS ]]; then
+        REDACTION_PATTERNS=()
+    fi
+    if [[ ! -v REDACTION_REPLACEMENTS ]]; then
+        REDACTION_REPLACEMENTS=()
+    fi
     
     if [[ -d "$root_dir/.git" ]] && command -v git >/dev/null; then
       log "Git repo detected, using 'git ls-files' in '$root_dir'..."
@@ -130,7 +319,7 @@ process_repository_files() {
       log "No .git directory or git command not found in '$root_dir' — using 'find'..."
       find "$root_dir" -type f -print0 |
         while IFS= read -r -d '' f_abs; do
-          local rel="${f_abs#$root_dir/}"
+          local rel="${f_abs#"$root_dir"/}"
           # Ensure rel path doesn't start with / if root_dir was '.'
           rel="${rel#./}"
           if [[ -r "$f_abs" ]]; then
@@ -164,9 +353,9 @@ list_candidate_files_for_test() {
 
     if [[ -n "$custom_ignore_file" ]]; then
         if [[ -f "$custom_ignore_file" ]]; then
-            read_patterns "$custom_ignore_file" "Custom file (for test-list)"
+            load_config_file "$custom_ignore_file"
         else
-            log "TEST_LIST_FILES: Custom ignore file '$custom_ignore_file' not found."
+            log "TEST_LIST_FILES: Config file '$custom_ignore_file' not found."
         fi
     fi
     
@@ -187,7 +376,7 @@ list_candidate_files_for_test() {
       log "TEST_LIST_FILES: No .git directory or git command not found — using 'find' in '$root_dir'..."
       find "$root_dir" -type f -print0 |
         while IFS= read -r -d '' f_abs; do
-          local rel="${f_abs#$root_dir/}"
+          local rel="${f_abs#"$root_dir"/}"
           rel="${rel#./}" # Ensure rel path doesn't start with / if root_dir was '.'
           if [[ -r "$f_abs" ]]; then
              if ! skip_file "$f_abs" "$rel"; then
@@ -218,7 +407,7 @@ main_summarise() {
     # Ensure output file's directory exists
     mkdir -p "$(dirname "$output_target_file")"
     # Ensure output file exists and is empty for appending
-    > "$output_target_file"
+    : > "$output_target_file"
     
     EXTRA_PATTERNS=() # Clear/initialize for the run
 
@@ -230,9 +419,9 @@ main_summarise() {
 
     if [[ -n "$custom_ignore_file_path" ]]; then
         if [[ -f "$custom_ignore_file_path" ]]; then
-            read_patterns "$custom_ignore_file_path" "Custom file"
+            load_config_file "$custom_ignore_file_path"
         else
-            log "Custom ignore file '$custom_ignore_file_path' not found. Proceeding without it."
+            log "Config file '$custom_ignore_file_path' not found. Proceeding without it."
         fi
     fi
     

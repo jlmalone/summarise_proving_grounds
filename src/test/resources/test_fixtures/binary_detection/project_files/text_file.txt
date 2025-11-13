@@ -1,0 +1,2 @@
+This is a plain text file.
+It should be included in the summary.

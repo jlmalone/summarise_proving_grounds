@@ -111,7 +111,7 @@ class SummariseScriptTests {
         val fixtureDir = getFixtureDir(fixtureName)
         val projectFilesDir = File(fixtureDir, "project_files").absolutePath
         val customIgnoresFile = File(fixtureDir, "custom_ignores.txt").absolutePath
-        
+
         val tempOutputFile = tempTestDir.resolve("summary_output.txt").absolutePathString()
 
         // Enable VERBOSE logging from the script for this test
@@ -136,7 +136,100 @@ class SummariseScriptTests {
         assertTrue(summaryContent.contains("Content of file to include."), "Output missing content of file_to_include.txt")
         assertTrue(summaryContent.contains("=== FILE: subdir/another_to_include.md ==="), "Output missing subdir/another_to_include.md")
         assertTrue(summaryContent.contains("Markdown content."), "Output missing content of subdir/another_to_include.md")
-        
+
         assertTrue(!summaryContent.contains("=== FILE: file_to_exclude.log ==="), "Output incorrectly included file_to_exclude.log")
+    }
+
+    @Test
+    fun `test YAML config with custom redaction rules`() {
+        val fixtureName = "yaml_config"
+        val fixtureDir = getFixtureDir(fixtureName)
+        val projectFilesDir = File(fixtureDir, "project_files").absolutePath
+        val yamlConfigFile = File(fixtureDir, "config.yaml").absolutePath
+
+        val tempOutputFile = tempTestDir.resolve("yaml_summary_output.txt").absolutePathString()
+
+        val command = "VERBOSE=1 $summariseScript \"$projectFilesDir\" \"$tempOutputFile\" \"$yamlConfigFile\""
+        println("Executing YAML config test: $command")
+        val result = runBashCommand(command)
+
+        if (result.exitCode != 0) {
+            fail("Script execution failed with exit code ${result.exitCode}. STDERR:\n${result.stderr}\nSTDOUT:\n${result.stdout}")
+        }
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        // Verify files are included/excluded based on YAML config
+        assertTrue(summaryContent.contains("=== FILE: config.json ==="), "Output missing config.json")
+        assertTrue(summaryContent.contains("=== FILE: src/app.js ==="), "Output missing src/app.js")
+        assertTrue(!summaryContent.contains("=== FILE: debug.log ==="), "Output incorrectly included debug.log (should be ignored by YAML)")
+
+        // Verify default redaction still works
+        assertTrue(summaryContent.contains("\"password\": \"REDACTED\""), "Default password redaction failed")
+        assertTrue(summaryContent.contains("\"api_key\": \"REDACTED\""), "Default api_key redaction failed")
+
+        // Verify custom YAML redaction rules are applied
+        assertTrue(summaryContent.contains("email@REDACTED"), "Custom email redaction from YAML failed")
+        assertTrue(summaryContent.contains("API_KEY = \"REDACTED\""), "Custom API_KEY redaction from YAML failed")
+
+        // Verify original sensitive data is NOT present
+        assertTrue(!summaryContent.contains("super_secret_password"), "Password was not redacted")
+        assertTrue(!summaryContent.contains("user@test.com"), "Email was not redacted")
+    }
+
+    @Test
+    fun `test binary file detection`() {
+        val fixtureName = "binary_detection"
+        val fixtureDir = getFixtureDir(fixtureName)
+        val projectFilesDir = File(fixtureDir, "project_files").absolutePath
+        val customIgnoresFile = File(fixtureDir, "custom_ignores.txt").absolutePath
+
+        val command = "VERBOSE=1 $summariseScript --test-list-files \"$projectFilesDir\" \"$customIgnoresFile\""
+        println("Executing binary detection test: $command")
+        val result = runBashCommand(command)
+
+        if (result.exitCode != 0) {
+            fail("Script execution failed with exit code ${result.exitCode}. STDERR:\n${result.stderr}\nSTDOUT:\n${result.stdout}")
+        }
+
+        val actualListedFiles = result.stdout.lines()
+            .filterNot { it.startsWith("LOG:") }
+            .filter { it.isNotBlank() }
+            .sorted()
+
+        // Binary file should be excluded
+        assertTrue(!actualListedFiles.contains("binary_file.bin"), "Binary file was incorrectly included")
+
+        // Text files should be included
+        assertTrue(actualListedFiles.contains("text_file.txt"), "Text file was not included")
+        assertTrue(actualListedFiles.contains("script.sh"), "Shell script was not included")
+    }
+
+    @Test
+    fun `test full summarisation with binary detection`() {
+        val fixtureName = "binary_detection"
+        val fixtureDir = getFixtureDir(fixtureName)
+        val projectFilesDir = File(fixtureDir, "project_files").absolutePath
+        val customIgnoresFile = File(fixtureDir, "custom_ignores.txt").absolutePath
+
+        val tempOutputFile = tempTestDir.resolve("binary_summary_output.txt").absolutePathString()
+
+        val command = "VERBOSE=1 $summariseScript \"$projectFilesDir\" \"$tempOutputFile\" \"$customIgnoresFile\""
+        println("Executing binary detection full summary: $command")
+        val result = runBashCommand(command)
+
+        if (result.exitCode != 0) {
+            fail("Script execution failed with exit code ${result.exitCode}. STDERR:\n${result.stderr}\nSTDOUT:\n${result.stdout}")
+        }
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        // Verify text files are included
+        assertTrue(summaryContent.contains("=== FILE: text_file.txt ==="), "Output missing text_file.txt")
+        assertTrue(summaryContent.contains("plain text file"), "Output missing content of text_file.txt")
+        assertTrue(summaryContent.contains("=== FILE: script.sh ==="), "Output missing script.sh")
+
+        // Verify binary file is excluded
+        assertTrue(!summaryContent.contains("=== FILE: binary_file.bin ==="), "Output incorrectly included binary file")
     }
 }

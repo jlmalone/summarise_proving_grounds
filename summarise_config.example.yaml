@@ -1,0 +1,70 @@
+# Example YAML configuration for summarise.sh
+# This file demonstrates how to configure ignore patterns and custom redaction rules
+
+# Patterns to ignore (similar to .gitignore syntax)
+ignore_patterns:
+  # Ignore all log files
+  - "*.log"
+
+  # Ignore node_modules directory
+  - "node_modules/"
+
+  # Ignore build artifacts
+  - "build/"
+  - "dist/"
+  - "target/"
+
+  # Ignore environment files
+  - ".env"
+  - ".env.*"
+
+  # Ignore package lock files
+  - "package-lock.json"
+  - "yarn.lock"
+  - "Cargo.lock"
+
+  # Ignore IDE files
+  - ".vscode/"
+  - ".idea/"
+
+  # Ignore specific file types
+  - "*.pyc"
+  - "*.class"
+  - "*.o"
+  - "*.so"
+  - "*.dylib"
+
+# Custom redaction rules
+# Each rule consists of a regex pattern and a replacement string
+# The pattern uses sed -E (extended regex) syntax
+redaction_rules:
+  # Redact API keys in various formats
+  - pattern: '(api[_-]?key[[:space:]]*[:=][[:space:]]*["\x27]?)[A-Za-z0-9_-]{20,}(["\x27]?)'
+    replacement: '\1REDACTED\2'
+
+  # Redact email addresses
+  - pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}'
+    replacement: 'email@REDACTED'
+
+  # Redact database connection strings
+  - pattern: '(postgres|mysql|mongodb)://[^[:space:]"]+'
+    replacement: '\1://REDACTED'
+
+  # Redact AWS keys
+  - pattern: '(aws_access_key_id|aws_secret_access_key)[[:space:]]*[:=][[:space:]]*[^[:space:]]+'
+    replacement: '\1=REDACTED'
+
+  # Redact Bearer tokens
+  - pattern: '(Bearer[[:space:]]+)[A-Za-z0-9_.-]+'
+    replacement: '\1REDACTED'
+
+  # Redact credit card numbers (simple pattern)
+  - pattern: '[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}'
+    replacement: 'XXXX-XXXX-XXXX-XXXX'
+
+# Note: Default redactions are still applied for common keywords like:
+# - password
+# - secret
+# - token
+# - api_key
+# These rules are in addition to the defaults.

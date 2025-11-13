@@ -1,0 +1,9 @@
+ignore_patterns:
+  - "*.log"
+  - "temp/"
+
+redaction_rules:
+  - pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}'
+    replacement: 'email@REDACTED'
+  - pattern: 'API_KEY = "[^"]+"'
+    replacement: 'API_KEY = "REDACTED"'
