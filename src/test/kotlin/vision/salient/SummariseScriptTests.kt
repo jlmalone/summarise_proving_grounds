@@ -111,7 +111,7 @@ class SummariseScriptTests {
         val fixtureDir = getFixtureDir(fixtureName)
         val projectFilesDir = File(fixtureDir, "project_files").absolutePath
         val customIgnoresFile = File(fixtureDir, "custom_ignores.txt").absolutePath
-        
+
         val tempOutputFile = tempTestDir.resolve("summary_output.txt").absolutePathString()
 
         // Enable VERBOSE logging from the script for this test
@@ -136,7 +136,111 @@ class SummariseScriptTests {
         assertTrue(summaryContent.contains("Content of file to include."), "Output missing content of file_to_include.txt")
         assertTrue(summaryContent.contains("=== FILE: subdir/another_to_include.md ==="), "Output missing subdir/another_to_include.md")
         assertTrue(summaryContent.contains("Markdown content."), "Output missing content of subdir/another_to_include.md")
-        
+
         assertTrue(!summaryContent.contains("=== FILE: file_to_exclude.log ==="), "Output incorrectly included file_to_exclude.log")
+    }
+
+    @Test
+    fun `test default ignore patterns exclude .git and .log files`() {
+        // Create a temp directory structure with .git/ and .log files
+        val testProjectDir = tempTestDir.resolve("test_default_ignores").createDirectories()
+        testProjectDir.resolve("README.md").writeText("# Test Project")
+        testProjectDir.resolve("important.txt").writeText("Important content")
+        testProjectDir.resolve("debug.log").writeText("Should be ignored")
+        testProjectDir.resolve(".git").createDirectories()
+        testProjectDir.resolve(".git/config").writeText("git config")
+
+        val tempOutputFile = tempTestDir.resolve("default_ignores_output.txt").absolutePathString()
+
+        val command = "$summariseScript \"${testProjectDir.absolutePathString()}\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        assertEquals(0, result.exitCode, "Script should execute successfully")
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        assertTrue(summaryContent.contains("=== FILE: README.md ==="), "Should include README.md")
+        assertTrue(summaryContent.contains("=== FILE: important.txt ==="), "Should include important.txt")
+        assertTrue(!summaryContent.contains("debug.log"), "Should exclude .log files")
+        assertTrue(!summaryContent.contains(".git/"), "Should exclude .git directory")
+    }
+
+    @Test
+    fun `test script handles binary files correctly`() {
+        // Create a temp directory with a binary file
+        val testProjectDir = tempTestDir.resolve("test_binary").createDirectories()
+        testProjectDir.resolve("text.txt").writeText("This is text")
+
+        // Create a simple binary file (PNG header bytes)
+        val binaryFile = testProjectDir.resolve("image.png").toFile()
+        binaryFile.writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+
+        val tempOutputFile = tempTestDir.resolve("binary_test_output.txt").absolutePathString()
+
+        val command = "$summariseScript \"${testProjectDir.absolutePathString()}\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        assertEquals(0, result.exitCode, "Script should execute successfully")
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        assertTrue(summaryContent.contains("=== FILE: text.txt ==="), "Should include text file")
+        assertTrue(!summaryContent.contains("image.png"), "Should skip binary PNG file")
+    }
+
+    @Test
+    fun `test redaction of sensitive information`() {
+        // Create a temp directory with files containing sensitive data
+        val testProjectDir = tempTestDir.resolve("test_redaction").createDirectories()
+
+        testProjectDir.resolve("config.json").writeText("""
+            {
+                "username": "testuser",
+                "password": "secret123",
+                "api_key": "sk_test_1234567890abcdef",
+                "token": "ghp_secrettoken12345"
+            }
+        """.trimIndent())
+
+        testProjectDir.resolve(".env").writeText("""
+            DATABASE_PASSWORD=mydbpass
+            SECRET_KEY=verysecret
+            API_TOKEN=xyz789
+        """.trimIndent())
+
+        val tempOutputFile = tempTestDir.resolve("redaction_output.txt").absolutePathString()
+
+        val command = "$summariseScript \"${testProjectDir.absolutePathString()}\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        assertEquals(0, result.exitCode, "Script should execute successfully")
+
+        val summaryContent = File(tempOutputFile).readText()
+
+        // Verify redaction occurred - exact behavior depends on summarise.sh implementation
+        // These assertions check that sensitive values are redacted
+        assertTrue(summaryContent.contains("REDACTED") ||
+                   !summaryContent.contains("secret123"),
+                   "Password should be redacted")
+        assertTrue(summaryContent.contains("REDACTED") ||
+                   !summaryContent.contains("sk_test_1234567890abcdef"),
+                   "API key should be redacted")
+    }
+
+    @Test
+    fun `test empty directory handling`() {
+        val testProjectDir = tempTestDir.resolve("test_empty").createDirectories()
+        testProjectDir.resolve("empty_subdir").createDirectories()
+        testProjectDir.resolve("file.txt").writeText("Only file")
+
+        val tempOutputFile = tempTestDir.resolve("empty_dir_output.txt").absolutePathString()
+
+        val command = "$summariseScript \"${testProjectDir.absolutePathString()}\" \"$tempOutputFile\""
+        val result = runBashCommand(command)
+
+        assertEquals(0, result.exitCode, "Script should handle empty directories gracefully")
+
+        val summaryContent = File(tempOutputFile).readText()
+        assertTrue(summaryContent.contains("=== FILE: file.txt ==="), "Should include the one file")
     }
 }

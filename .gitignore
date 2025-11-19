@@ -1,6 +1,8 @@
 build/
 .gradle/
-gradle/
-gradlew
-gradlew.bat
 .idea/
+
+# Include Gradle wrapper (standard practice)
+!gradle/wrapper/
+!gradlew
+!gradlew.bat
